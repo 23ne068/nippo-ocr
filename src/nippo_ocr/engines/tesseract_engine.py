@@ -13,6 +13,12 @@ OCR_DIFF_THRESHOLD = 5000
 
 from ..base import BaseOCREngine
 
+try:
+    import tesserocr
+    TESSEROCR_AVAILABLE = True
+except ImportError:
+    TESSEROCR_AVAILABLE = False
+
 class TesseractEngine(BaseOCREngine):
     """
     A standalone class that mirrors the production ScreenOCR logic 
@@ -44,6 +50,15 @@ class TesseractEngine(BaseOCREngine):
             
         self.setup_tesseract(tesseract_path)
         
+        self.api = None
+        if TESSEROCR_AVAILABLE:
+            try:
+                self.api = tesserocr.PyTessBaseAPI(path=self.tessdata_path, lang=OCR_LANG)
+                logging.info("Tesseract In-Memory API (tesserocr) initialized.")
+            except Exception as e:
+                logging.warning(f"Failed to initialize tesserocr API: {e}")
+                self.api = None
+
         # Default optimization parameters
         self.params = {
             "scale_factor": 2.5,     # Global fallback
@@ -337,16 +352,55 @@ class TesseractEngine(BaseOCREngine):
             img_rgb = cv2.cvtColor(block_img, cv2.COLOR_BGR2RGB)
             # Use PSM 3 (Automatic) for Japanese to let it find lines better
             psm = 3 if is_cjk else 6
-            config = f'--psm {psm} --tessdata-dir {self.tessdata_path}'
-            data = pytesseract.image_to_data(img_rgb, lang=OCR_LANG, config=config, output_type=pytesseract.Output.DICT)
-            
-            num_boxes = len(data['text'])
             ox, oy, _, _ = p['orig_rect']
             scale = p.get('scale_applied', 1.0)
             
-            for i in range(num_boxes):
-                text = data['text'][i].strip()
-                if not text or int(data['conf'][i]) < 45: continue
+            extracted_words = []
+            
+            # --- Tesseract In-Memory Execution ---
+            if getattr(self, 'api', None) is not None:
+                from PIL import Image
+                pil_img = Image.fromarray(img_rgb)
+                self.api.SetImage(pil_img)
+                if psm == 3:
+                    self.api.SetPageSegMode(tesserocr.PSM.AUTO)
+                else:
+                    self.api.SetPageSegMode(tesserocr.PSM.ASSUME_UNIFORM_BLOCK)
+                    
+                self.api.Recognize()
+                iterator = self.api.GetIterator()
+                if iterator:
+                    level = tesserocr.RIL.WORD
+                    for r in tesserocr.iterate_level(iterator, level):
+                        t_text = r.GetUTF8Text(level)
+                        t_conf = r.Confidence(level)
+                        t_box = r.BoundingBox(level)
+                        if t_text and t_box:
+                            extracted_words.append({
+                                "text": t_text,
+                                "conf": t_conf,
+                                "left": t_box[0],
+                                "top": t_box[1],
+                                "width": t_box[2] - t_box[0],
+                                "height": t_box[3] - t_box[1]
+                            })
+            else:
+                # --- Fallback to Subprocess Pytesseract ---
+                config = f'--psm {psm} --tessdata-dir {self.tessdata_path}'
+                data = pytesseract.image_to_data(img_rgb, lang=OCR_LANG, config=config, output_type=pytesseract.Output.DICT)
+                for i in range(len(data['text'])):
+                    extracted_words.append({
+                        "text": data['text'][i],
+                        "conf": data['conf'][i],
+                        "left": data['left'][i],
+                        "top": data['top'][i],
+                        "width": data['width'][i],
+                        "height": data['height'][i]
+                    })
+            
+            for w_data in extracted_words:
+                text = w_data['text'].strip()
+                if not text or int(w_data['conf']) < 45: continue
                 
                 # For Japanese, strip extraneous spaces that Tesseract often adds between ideographs
                 # We only do this if the word actually contains CJK characters.
@@ -357,8 +411,8 @@ class TesseractEngine(BaseOCREngine):
                 
                 if len(text) == 1 and ord(text) < 128 and not text.isalnum(): continue
                 
-                cx, cy = data['left'][i], data['top'][i]
-                cw, ch = data['width'][i], data['height'][i]
+                cx, cy = w_data['left'], w_data['top']
+                cw, ch = w_data['width'], w_data['height']
                 
                 # Back-mapping (Local Block -> Screen)
                 # Local scaled X = cx + border_offset_x

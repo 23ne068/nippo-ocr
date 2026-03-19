@@ -74,14 +74,15 @@ class WinRTEngine(BaseOCREngine):
         async def do_ocr():
             return await self.engine.recognize_async(bmp)
             
-        loop = asyncio.get_event_loop()
         try:
-            result = loop.run_until_complete(do_ocr())
+            # スレッドごとのEvent Loop自動作成・管理を行う
+            result = asyncio.run(do_ocr())
         except RuntimeError:
-            # If an event loop is already running (e.g. from tests)
+            # 既に別でLoopが回っている場合（テスト等）のフォールバック
             import nest_asyncio
             nest_asyncio.apply()
-            result = asyncio.run(do_ocr())
+            loop = asyncio.get_event_loop()
+            result = loop.run_until_complete(do_ocr())
             
         log_items = []
         sw, sh = screen_size
