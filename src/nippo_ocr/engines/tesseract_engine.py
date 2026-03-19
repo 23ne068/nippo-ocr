@@ -11,7 +11,9 @@ import logging
 OCR_LANG = "jpn+eng"  # Use jpn+eng to support mixed text
 OCR_DIFF_THRESHOLD = 5000
 
-class ProductionOCRBaseline:
+from ..base import BaseOCREngine
+
+class TesseractEngine(BaseOCREngine):
     """
     A standalone class that mirrors the production ScreenOCR logic 
     for use in experimental environments (ocr_lab).
